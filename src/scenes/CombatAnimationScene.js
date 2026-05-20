@@ -1,4 +1,5 @@
 import Phaser from 'phaser'
+import { saveGameState } from '../utils/persistence.js'
 
 const POWERUP_POOL = [
   { id: 'atk10', name: 'Sharpened Dagger', desc: '+10 Attack', effect: 'stat_change', stat: 'attack', value: 10, img: 'draft_dagger' },
@@ -7,7 +8,7 @@ const POWERUP_POOL = [
 ]
 
 export default class CombatAnimationScene extends Phaser.Scene {
-  constructor() { super({ key: 'CombatAnimationScene' }) }
+  constructor(config) { super(config || { key: 'CombatAnimationScene' }) }
 
   preload() {
     const base = 'assets/fantasy'
@@ -30,6 +31,8 @@ export default class CombatAnimationScene extends Phaser.Scene {
     this.load.image('enemy8', 'assets/enimies/enemy8.png')
     this.load.image('boss', 'assets/enimies/boss.png')
     this.load.image('minions', 'assets/enimies/minions.png')
+    this.load.image('next_btn_icon', 'assets/usable/next.png')
+    this.load.image('confirm_btn', 'assets/usable/confirm.png')
   }
 
   create() {
@@ -71,10 +74,42 @@ export default class CombatAnimationScene extends Phaser.Scene {
       if (equipped) baseAtk = equipped.atk
     }
     
-    this.playerStats = { currentHp: 200, maxHp: 200, attack: baseAtk }
+    const maxHp = this.registry.get('maxHp') || 200
+    const currentHp = maxHp
+    this.playerStats = { currentHp: currentHp, maxHp: maxHp, attack: baseAtk }
+    this.registry.set('currentHp', maxHp)
     this.stageLevel = 1
     this.currentTurn = 'player'
     this.deathCount = this.registry.get('deathCount') || 0
+
+    // Initialize/Reset Daily Quests data
+    const today = new Date().toDateString()
+    if (!this.registry.has('dailyQuests')) {
+      this.registry.set('dailyQuests', [
+        { id: 1, desc: 'Defeat 10 Enemies', target: 10, progress: 0, reward: 150, lastCompletedDate: '' },
+        { id: 2, desc: 'Reach Stage 5', target: 5, progress: 0, reward: 150, lastCompletedDate: '' },
+        { id: 3, desc: 'Defeat Stage 10 Boss', target: 1, progress: 0, reward: 200, lastCompletedDate: '' }
+      ])
+      this.registry.set('lastResetDate', today)
+    } else {
+      const lastReset = this.registry.get('lastResetDate')
+      if (lastReset !== today) {
+        const quests = this.registry.get('dailyQuests')
+        quests.forEach(q => { q.progress = 0 })
+        this.registry.set('dailyQuests', quests)
+        this.registry.set('lastResetDate', today)
+      }
+    }
+
+    // Set stage level 1 progress for Quest 2
+    const dailyQuests = this.registry.get('dailyQuests')
+    if (dailyQuests) {
+      const q2 = dailyQuests.find(q => q.id === 2)
+      if (q2) {
+        q2.progress = Math.max(q2.progress, 1)
+        this.registry.set('dailyQuests', dailyQuests)
+      }
+    }
 
     this.levelData = [
       { count: 1, hp: 40, atk: 6, imageKey: 'enemy_1' },
@@ -112,8 +147,18 @@ export default class CombatAnimationScene extends Phaser.Scene {
       fontFamily: '"JetBrains Mono", monospace', fontSize: '9px', color: '#88ccff', letterSpacing: 4,
     }).setOrigin(0.5)
 
+    this.playerMP = 0
+    this.usedFireThisTurn = false
+
     this._buildPlayerHUD()
     this._buildAttackButton()
+    
+    // Render MP Bar and Fire button conditionally
+    if (this.scene.key !== 'FireMasterScene' && this.registry.get('hasUnlockedFire')) {
+      this._buildFireButton()
+      this._updateMPUI()
+    }
+
     this._buildNextStageButton()
     this._buildConfirmButton()
     this._addCornerDecor()
@@ -130,7 +175,8 @@ export default class CombatAnimationScene extends Phaser.Scene {
   }
 
   _buildPlayerHUD() {
-    const y = this.H - 120
+    const hasFire = this.scene.key !== 'FireMasterScene' && this.registry.get('hasUnlockedFire')
+    const y = hasFire ? this.H - 180 : this.H - 120
     this.playerHpLabel = this.add.text(this.CX, y, '', {
       fontFamily: '"JetBrains Mono", monospace', fontSize: '12px', color: '#88ccff',
     }).setOrigin(0.5)
@@ -208,19 +254,290 @@ export default class CombatAnimationScene extends Phaser.Scene {
   }
 
   _buildNextStageButton() {
-    this.nextBtn = this._makeButton('▶  NEXT STAGE', this.CX, this.H - 50, 0x114499, 0x2266cc, 0x4488ff)
+    const x = this.CX
+    const y = this.H - 50
+    const w = 420
+    const h = 420
+    const normalScale = 200 / w
+
+    const container = this.add.container(x, y)
+
+    // White background 10% smaller than the button (bgW/bgH = 378 x 378)
+    const bgW = w * 0.9
+    const bgH = h * 0.9
+    const cornerRadius = bgW * 0.2
+
+    const bgGraphics = this.add.graphics()
+    const drawBg = (hovered) => {
+      bgGraphics.clear()
+      bgGraphics.fillStyle(hovered ? 0xdddddd : 0xffffff, 1)
+      bgGraphics.fillRoundedRect(-bgW / 2, -bgH / 2, bgW, bgH, cornerRadius)
+    }
+    drawBg(false)
+
+    const icon = this.add.image(0, 0, 'next_btn_icon')
+
+    const zone = this.add.zone(0, 0, w, h).setInteractive({ useHandCursor: true })
+
+    container.add([bgGraphics, icon, zone])
+    container.setScale(normalScale)
+
+    zone.on('pointerover', () => {
+      drawBg(true)
+      this.tweens.add({ targets: container, scaleX: normalScale * 1.05, scaleY: normalScale * 1.05, duration: 100 })
+    })
+    zone.on('pointerout', () => {
+      drawBg(false)
+      this.tweens.add({ targets: container, scaleX: normalScale, scaleY: normalScale, duration: 100 })
+    })
+
+    this.nextBtn = {
+      bg: container,
+      txt: {
+        setVisible: () => {},
+        setDepth: () => {},
+        setAlpha: (val) => container.setAlpha(val)
+      },
+      zone: zone,
+      draw: drawBg
+    }
+
     this._hideBtn(this.nextBtn)
     this.nextBtn.zone.on('pointerdown', () => { if (!this.isAnimating) this._showDraftCards() })
   }
 
   _buildConfirmButton() {
-    this.confirmBtn = this._makeButton('✓  CONFIRM', this.CX, this.H - 50, 0x117711, 0x22aa22, 0x44ff44)
+    const btnImage = this.add.image(this.CX, this.H - 50, 'confirm_btn')
+    const normalScale = 200 / 420
+    btnImage.setScale(normalScale)
+
+    btnImage.setInteractive({ useHandCursor: true })
+
+    btnImage.on('pointerover', () => {
+      this.tweens.add({ targets: btnImage, scaleX: normalScale * 1.05, scaleY: normalScale * 1.05, duration: 100 })
+    })
+    btnImage.on('pointerout', () => {
+      this.tweens.add({ targets: btnImage, scaleX: normalScale, scaleY: normalScale, duration: 100 })
+    })
+
+    this.confirmBtn = {
+      bg: btnImage,
+      txt: {
+        setVisible: () => {},
+        setDepth: () => {},
+        setAlpha: (val) => btnImage.setAlpha(val)
+      },
+      zone: btnImage,
+      draw: () => {}
+    }
+
     this._hideBtn(this.confirmBtn)
     this.confirmBtn.zone.on('pointerdown', () => { if (this.selectedCard && !this.isAnimating) this._confirmSelection() })
   }
 
-  _showBtn(b) { b.bg.setVisible(true); b.txt.setVisible(true); b.zone.setInteractive({ useHandCursor: true }); b.draw(false) }
-  _hideBtn(b) { b.bg.setVisible(false); b.txt.setVisible(false); b.zone.disableInteractive() }
+  _showBtn(b) {
+    b.bg.setVisible(true); 
+    b.txt.setVisible(true); 
+    b.zone.setInteractive({ useHandCursor: true }); 
+    b.draw(false);
+    if (b === this.atkBtn && this.fireBtnContainer) {
+      this.fireBtnContainer.setVisible(true);
+      this._updateFireButtonState();
+    }
+  }
+  _hideBtn(b) {
+    b.bg.setVisible(false); 
+    b.txt.setVisible(false); 
+    b.zone.disableInteractive();
+    if (b === this.atkBtn && this.fireBtnContainer) {
+      this.fireBtnContainer.setVisible(false);
+    }
+  }
+
+  _buildFireButton() {
+    const x = this.CX
+    const y = this.H - 110
+    const w = 180, h = 50
+
+    this.fireBtnContainer = this.add.container(x, y)
+    this.fireBtnBg = this.add.graphics()
+
+    const drawBg = (hovered) => {
+      this.fireBtnBg.clear()
+      const baseColor = this.playerMP === 4 ? (hovered ? 0xff5500 : 0xd35400) : 0x444444
+      this.fireBtnBg.fillStyle(baseColor, 1)
+      this.fireBtnBg.fillRoundedRect(-w/2, -h/2, w, h, 10)
+      
+      const strokeColor = this.playerMP === 4 ? 0xffcc00 : 0x888888
+      this.fireBtnBg.lineStyle(2, strokeColor, 1)
+      this.fireBtnBg.strokeRoundedRect(-w/2, -h/2, w, h, 10)
+    }
+    drawBg(false)
+
+    this.fireIcon = this.add.text(-w/2 + 35, 0, '🔥', { fontSize: '20px' }).setOrigin(0.5)
+    this.fireTxt = this.add.text(-w/2 + 60, 0, 'FIRE ATTACK', {
+      fontFamily: '"Inter", sans-serif', fontSize: '15px', fontStyle: 'bold', color: '#ffffff', letterSpacing: 1.5
+    }).setOrigin(0, 0.5)
+
+    this.fireZone = this.add.zone(0, 0, w, h)
+    this.fireBtnContainer.add([this.fireBtnBg, this.fireIcon, this.fireTxt, this.fireZone])
+
+    this.fireZone.on('pointerover', () => {
+      if (this.playerMP === 4 && !this.isAnimating) {
+        drawBg(true)
+        this.tweens.add({ targets: this.fireBtnContainer, scaleX: 1.05, scaleY: 1.05, duration: 100 })
+      }
+    })
+    this.fireZone.on('pointerout', () => {
+      drawBg(false)
+      this.tweens.add({ targets: this.fireBtnContainer, scaleX: 1, scaleY: 1, duration: 100 })
+    })
+    this.fireZone.on('pointerdown', () => {
+      if (this.playerMP === 4 && !this.isAnimating) {
+        this._doFireAttack()
+      }
+    })
+
+    this._updateFireButtonState()
+  }
+
+  _updateFireButtonState() {
+    if (!this.fireBtnContainer) return
+
+    const w = 180, h = 50
+    const isReady = this.playerMP === 4
+
+    if (isReady) {
+      this.fireBtnContainer.setAlpha(1.0)
+      this.fireZone.setInteractive({ useHandCursor: true })
+      
+      this.fireBtnBg.clear()
+      this.fireBtnBg.fillStyle(0xd35400, 1)
+      this.fireBtnBg.fillRoundedRect(-w/2, -h/2, w, h, 10)
+      this.fireBtnBg.lineStyle(2, 0xffcc00, 1)
+      this.fireBtnBg.strokeRoundedRect(-w/2, -h/2, w, h, 10)
+      
+      this.fireTxt.setColor('#ffffff')
+      this.fireIcon.setAlpha(1.0)
+    } else {
+      this.fireBtnContainer.setAlpha(0.4)
+      this.fireZone.disableInteractive()
+      
+      this.fireBtnBg.clear()
+      this.fireBtnBg.fillStyle(0x444444, 1)
+      this.fireBtnBg.fillRoundedRect(-w/2, -h/2, w, h, 10)
+      this.fireBtnBg.lineStyle(2, 0x888888, 1)
+      this.fireBtnBg.strokeRoundedRect(-w/2, -h/2, w, h, 10)
+      
+      this.fireTxt.setColor('#aaaaaa')
+      this.fireIcon.setAlpha(0.5)
+    }
+  }
+
+  _updateMPUI() {
+    if (this.scene.key === 'FireMasterScene' || !this.registry.get('hasUnlockedFire')) {
+      if (this.mpBarGraphics) this.mpBarGraphics.setVisible(false);
+      if (this.mpText) this.mpText.setVisible(false);
+      return;
+    }
+
+    if (!this.mpBarGraphics) {
+      this.mpBarGraphics = this.add.graphics();
+      this.mpBarGraphics.setDepth(30);
+    }
+    if (!this.mpText) {
+      this.mpText = this.add.text(this.W - 120, 45, '', {
+        fontFamily: '"JetBrains Mono", monospace',
+        fontSize: '11px',
+        fontStyle: 'bold',
+        color: '#88ccff'
+      }).setDepth(30);
+    }
+
+    this.mpBarGraphics.setVisible(true);
+    this.mpText.setVisible(true);
+    this.mpBarGraphics.clear();
+
+    const barX = this.W - 120;
+    const barY = 30;
+    const barW = 80;
+    const barH = 10;
+
+    // Draw 4 segments
+    const segW = 17.5;
+    const gap = 3;
+    for (let i = 0; i < 4; i++) {
+      const segX = barX + i * (segW + gap);
+      
+      // Background segment
+      this.mpBarGraphics.fillStyle(0x22222b, 1);
+      this.mpBarGraphics.fillRoundedRect(segX, barY, segW, barH, 2);
+      
+      // If filled, draw cyan color
+      if (i < this.playerMP) {
+        this.mpBarGraphics.fillStyle(0x00ccff, 1);
+        this.mpBarGraphics.fillRoundedRect(segX, barY, segW, barH, 2);
+      }
+      
+      // Border around each segment
+      this.mpBarGraphics.lineStyle(1.5, 0x444455, 1);
+      this.mpBarGraphics.strokeRoundedRect(segX, barY, segW, barH, 2);
+    }
+
+    // Text
+    this.mpText.setText(`MP: ${this.playerMP}/4`);
+  }
+
+  _doFireAttack() {
+    if (this.currentTurn !== 'player' || !this.selectedTarget || this.isAnimating) return
+
+    const enemy = this.selectedTarget
+    if (enemy.stats.currentHp <= 0) return
+
+    this.isAnimating = true
+    this._isFireAttackActive = true
+
+    // Disable standard Attack button zone
+    this.atkBtn.txt.setAlpha(0.25)
+    this.atkBtn.zone.disableInteractive()
+
+    // Reset MP back to 0 immediately and update UI
+    this.playerMP = 0
+    this.usedFireThisTurn = true
+    this._updateMPUI()
+    this._updateFireButtonState()
+
+    const ex = enemy.originX, ey = enemy.originY
+    enemy.stats.currentHp -= 50
+
+    // Play the fire animation!
+    this._playFireAnimation(ex, ey)
+
+    // Orange/yellow camera flash and shake
+    this.cameras.main.flash(100, 255, 100, 0)
+    this.cameras.main.shake(150, 0.008)
+
+    // Red flash overlay on enemy
+    const cf = this.add.graphics(); cf.fillStyle(0xff3300, 0.35); cf.fillRoundedRect(-60, -82, 120, 165, 12); cf.setPosition(ex, ey)
+    this.tweens.add({ targets: cf, alpha: 0, duration: 250, ease: 'Power2', onComplete: () => cf.destroy() })
+
+    // HP update and floating text
+    const hpShow = Math.max(0, enemy.stats.currentHp)
+    enemy.hpText.setText(`HP: ${hpShow}`)
+    const dmg = this.add.text(ex, ey - 95, `-50`, {
+      fontFamily: '"JetBrains Mono", monospace', fontSize: '36px', fontStyle: 'bold',
+      color: '#ff3300', stroke: '#1a0000', strokeThickness: 5,
+    }).setOrigin(0.5)
+
+    this.tweens.add({
+      targets: dmg, y: dmg.y - 40, alpha: 0, duration: 800, ease: 'Power1',
+      onComplete: () => {
+        dmg.destroy()
+        this._isFireAttackActive = false
+        this._afterPlayerAttack()
+      },
+    })
+  }
 
   _addCornerDecor() {
     const d = (x, y, dx, dy) => {
@@ -393,6 +710,14 @@ export default class CombatAnimationScene extends Phaser.Scene {
   }
 
   _afterPlayerAttack() {
+    if (this.scene.key !== 'FireMasterScene' && this.registry.get('hasUnlockedFire')) {
+      if (!this.usedFireThisTurn && this.playerMP < 4) {
+        this.playerMP++
+        this._updateMPUI()
+        this._updateFireButtonState()
+      }
+    }
+
     const enemy = this.selectedTarget
 
     // Check if this enemy is dead
@@ -405,6 +730,16 @@ export default class CombatAnimationScene extends Phaser.Scene {
       enemy.hitZone.disableInteractive()
       enemy.selBorder.setVisible(false)
       this.selectedTarget = null
+
+      // Quest 1 progress increment
+      const dailyQuests = this.registry.get('dailyQuests')
+      if (dailyQuests) {
+        const q1 = dailyQuests.find(q => q.id === 1)
+        if (q1 && q1.progress < q1.target) {
+          q1.progress++
+          this.registry.set('dailyQuests', dailyQuests)
+        }
+      }
     }
 
     // Check if ALL enemies are dead
@@ -471,6 +806,7 @@ export default class CombatAnimationScene extends Phaser.Scene {
               this._handlePlayerDeath()
             } else {
               this.currentTurn = 'player'
+              this.usedFireThisTurn = false
               this.turnLabel.setText('YOUR TURN').setColor('#88ccff')
               this.isAnimating = false
               this.atkBtn.txt.setAlpha(1)
@@ -561,6 +897,7 @@ export default class CombatAnimationScene extends Phaser.Scene {
           this._updatePlayerHUD()
           
           this.currentTurn = 'player'
+          this.usedFireThisTurn = false
           this.turnLabel.setText('YOUR TURN').setColor('#88ccff')
           this.isAnimating = false
         })
@@ -590,6 +927,16 @@ export default class CombatAnimationScene extends Phaser.Scene {
 
   _onVictory() {
     this.registry.set('deathCount', 0); // Reset on full victory
+
+    // Quest 3 progress update
+    const dailyQuests = this.registry.get('dailyQuests')
+    if (dailyQuests) {
+      const q3 = dailyQuests.find(q => q.id === 3)
+      if (q3 && q3.progress < q3.target) {
+        q3.progress = 1
+        this.registry.set('dailyQuests', dailyQuests)
+      }
+    }
 
     const defText = this.add.text(this.CX, this.H / 2 - 30, 'VICTORY - DUNGEON CLEARED', {
       fontFamily: '"Inter", sans-serif', fontSize: '26px', fontStyle: 'bold',
@@ -629,6 +976,7 @@ export default class CombatAnimationScene extends Phaser.Scene {
     }
 
     this.registry.set('deathCount', 0);
+    saveGameState(this);
     this.scene.start('LobbyScene');
   }
 
@@ -717,7 +1065,18 @@ export default class CombatAnimationScene extends Phaser.Scene {
   _resetForNextStage() {
     this.stageLevel++
     this.stageLabel.setText(`STAGE ${this.stageLevel}`)
+
+    // Quest 2 progress update
+    const dailyQuests = this.registry.get('dailyQuests')
+    if (dailyQuests) {
+      const q2 = dailyQuests.find(q => q.id === 2)
+      if (q2) {
+        q2.progress = Math.max(q2.progress, Math.min(this.stageLevel, 5))
+        this.registry.set('dailyQuests', dailyQuests)
+      }
+    }
     this.currentTurn = 'player'
+    this.usedFireThisTurn = false
     this.turnLabel.setText('YOUR TURN').setColor('#88ccff')
 
     this.tweens.add({ targets: this.blurOverlay, alpha: 0, duration: 400, ease: 'Power2' })
@@ -732,5 +1091,63 @@ export default class CombatAnimationScene extends Phaser.Scene {
 
     this._spawnEnemies()
     this.isAnimating = false
+  }
+
+  _playFireAnimation(x, y) {
+    // 1. Central fire blast / glow background
+    const blast = this.add.graphics()
+    blast.fillStyle(0xff5500, 0.4)
+    blast.fillCircle(0, 0, 50)
+    blast.fillStyle(0xffaa00, 0.6)
+    blast.fillCircle(0, 0, 30)
+    blast.fillStyle(0xffff33, 0.8)
+    blast.fillCircle(0, 0, 15)
+    blast.setPosition(x, y)
+    blast.setScale(0.1)
+    blast.setDepth(48)
+
+    this.tweens.add({
+      targets: blast,
+      scaleX: 2.2,
+      scaleY: 2.2,
+      alpha: 0,
+      duration: 600,
+      ease: 'Cubic.easeOut',
+      onComplete: () => blast.destroy()
+    })
+
+    // 2. Emit 22 individual flame particles (red, orange, yellow, gold)
+    const particleCount = 22
+    const colors = [0xff2200, 0xff5500, 0xffaa00, 0xffff33, 0xffcc00]
+
+    for (let i = 0; i < particleCount; i++) {
+      const p = this.add.graphics()
+      const size = Phaser.Math.Between(4, 10)
+      const color = Phaser.Utils.Array.GetRandom(colors)
+      
+      p.fillStyle(color, 1)
+      p.fillCircle(0, 0, size / 2)
+      
+      const startX = x + Phaser.Math.Between(-20, 20)
+      const startY = y + Phaser.Math.Between(-15, 15)
+      p.setPosition(startX, startY)
+      p.setDepth(49)
+
+      const targetX = startX + Phaser.Math.Between(-55, 55)
+      const targetY = startY - Phaser.Math.Between(70, 140)
+      const duration = Phaser.Math.Between(500, 800)
+
+      this.tweens.add({
+        targets: p,
+        x: targetX,
+        y: targetY,
+        scaleX: 0.1,
+        scaleY: 0.1,
+        alpha: 0,
+        duration: duration,
+        ease: 'Quad.easeOut',
+        onComplete: () => p.destroy()
+      })
+    }
   }
 }

@@ -1,4 +1,5 @@
 import Phaser from 'phaser'
+import { saveGameState, loadGameState } from '../utils/persistence.js'
 
 const WEAPONS_DB = {
   'starter': { id: 'starter', name: 'Starter Blade', atk: 25, cost: 0 },
@@ -24,21 +25,24 @@ export default class LobbyScene extends Phaser.Scene {
     this.load.image('item_katana', 'assets/usable/Katana.png')
     this.load.image('item_abyss', 'assets/usable/abyss.png')
     this.load.image('item_starter', 'assets/usable/Strater.png')
+    this.load.image('confirm_btn', 'assets/usable/confirm.png')
+    this.load.image('dungeon_door', 'assets/usable/image_e4d8ec.png')
   }
 
   init() {
-    // Phase 1: Global Game Data
-    if (!this.registry.has('coins')) this.registry.set('coins', 150)
-    if (!this.registry.has('highestLevelCleared')) this.registry.set('highestLevelCleared', 0)
-    if (!this.registry.has('inventory')) {
-      this.registry.set('inventory', {
-        'starter': { id: 'starter', name: 'Starter Blade', atk: 25, count: 1, isEquipped: true }
-      })
-    }
-    if (!this.registry.has('quests')) {
-      this.registry.set('quests', [
-        { id: 1, text: 'Clear Level 1', target: 1, progress: 0, reward: 50, completed: false }
-      ])
+    loadGameState(this)
+
+    // Ensure daily quests are reset on a new day
+    const today = new Date().toDateString()
+    const lastReset = this.registry.get('lastResetDate')
+    if (lastReset !== today) {
+      const quests = this.registry.get('dailyQuests')
+      if (quests) {
+        quests.forEach(q => { q.progress = 0 })
+        this.registry.set('dailyQuests', quests)
+      }
+      this.registry.set('lastResetDate', today)
+      saveGameState(this)
     }
   }
 
@@ -255,8 +259,9 @@ export default class LobbyScene extends Phaser.Scene {
     if (type === 'shop') this._buildShop()
     else if (type === 'armory') this._buildArmory()
     else if (type === 'loadout') this._buildLoadout()
+    else if (type === 'quests') this._buildQuests()
     else {
-      // Placeholder for quests/profile
+      // Placeholder for profile
       this.subMenuContainer.add(this.add.text(this.CX, this.CY, 'COMING SOON', { fontSize: '24px', color: '#fff' }).setOrigin(0.5))
     }
   }
@@ -318,6 +323,7 @@ export default class LobbyScene extends Phaser.Scene {
             inv[id] = { id: id, name: wData.name, atk: wData.atk, count: 1, isEquipped: false }
           }
           this.registry.set('inventory', inv)
+          saveGameState(this)
 
           // Feedback
           const fb = this.add.text(this.CX, y, 'PURCHASED!', { fontSize: '20px', color: '#44ff44', fontStyle: 'bold' }).setOrigin(0.5)
@@ -401,6 +407,7 @@ export default class LobbyScene extends Phaser.Scene {
           Object.values(inv).forEach(w => w.isEquipped = false)
           inv[key].isEquipped = true
           this.registry.set('inventory', inv)
+          saveGameState(this)
           this._renderArmoryList() // refresh
         })
         container.add([eqBg, eqTxt, eqZone])
@@ -424,12 +431,119 @@ export default class LobbyScene extends Phaser.Scene {
           inv[key].count -= 1
           inv[key].atk += 20 // permanent upgrade
           this.registry.set('inventory', inv)
+          saveGameState(this)
 
           // FX
           this.cameras.main.flash(200, 255, 200, 100)
           this._renderArmoryList() // refresh
         })
         container.add([mBg, mTxt, mZone])
+      }
+    })
+  }
+
+  _buildQuests() {
+    this.subMenuContainer.add(this.add.text(this.CX, 80, 'DAILY QUESTS', {
+      fontFamily: '"Inter", sans-serif', fontSize: '24px', fontStyle: 'bold', color: '#88ccff', letterSpacing: 4
+    }).setOrigin(0.5))
+
+    this._renderQuestsList()
+  }
+
+  _renderQuestsList() {
+    if (this.questItems) {
+      this.questItems.forEach(item => item.destroy())
+    }
+    this.questItems = []
+
+    const dailyQuests = this.registry.get('dailyQuests')
+    const today = new Date().toDateString()
+    let startY = 160
+
+    dailyQuests.forEach((quest, i) => {
+      const y = startY + i * 110
+      const container = this.add.container(0, 0)
+      this.questItems.push(container)
+      this.subMenuContainer.add(container)
+
+      const isCompletedToday = quest.lastCompletedDate === today
+      const progressMet = quest.progress >= quest.target
+
+      const bg = this.add.graphics()
+      bg.fillStyle(0x444444, 1)
+      bg.fillRoundedRect(this.CX - 210, y - 40, 420, 80, 12)
+      bg.lineStyle(2, 0xaaaaaa, 1)
+      bg.strokeRoundedRect(this.CX - 210, y - 40, 420, 80, 12)
+
+      const descTxt = this.add.text(this.CX - 190, y, quest.desc, {
+        fontFamily: '"Inter", sans-serif', fontSize: '15px', fontStyle: 'bold', color: '#ffffff'
+      }).setOrigin(0, 0.5)
+
+      const progressTxt = this.add.text(this.CX, y, `${quest.progress} / ${quest.target}`, {
+        fontFamily: '"JetBrains Mono", monospace', fontSize: '15px', fontStyle: 'bold', color: progressMet ? '#88ffaa' : '#ffffff'
+      }).setOrigin(0.5)
+
+      container.add([bg, descTxt, progressTxt])
+
+      if (isCompletedToday) {
+        const compTxt = this.add.text(this.CX + 190, y, 'CLAIMED', {
+          fontFamily: '"Inter", sans-serif', fontSize: '14px', fontStyle: 'bold', color: '#888888'
+        }).setOrigin(1, 0.5)
+        container.add(compTxt)
+      } else {
+        const rewardTxt = this.add.text(this.CX + 190, y + 15, `+${quest.reward} Coins`, {
+          fontFamily: '"JetBrains Mono", monospace', fontSize: '12px', fontStyle: 'bold', color: '#ffd700'
+        }).setOrigin(1, 0.5)
+        container.add(rewardTxt)
+
+        const btnBg = this.add.graphics()
+        const canClaim = progressMet
+        
+        const drawBtn = (hovered) => {
+          btnBg.clear()
+          if (canClaim) {
+            btnBg.fillStyle(hovered ? 0x228822 : 0x115511, 1)
+            btnBg.fillRoundedRect(this.CX + 100, y - 20, 90, 40, 6)
+            btnBg.lineStyle(2, 0x66ff66, 1)
+            btnBg.strokeRoundedRect(this.CX + 100, y - 20, 90, 40, 6)
+          } else {
+            btnBg.fillStyle(0x333333, 1)
+            btnBg.fillRoundedRect(this.CX + 100, y - 20, 90, 40, 6)
+            btnBg.lineStyle(2, 0x555555, 1)
+            btnBg.strokeRoundedRect(this.CX + 100, y - 20, 90, 40, 6)
+          }
+        }
+        drawBtn(false)
+
+        const btnTxt = this.add.text(this.CX + 145, y, 'CLAIM', {
+          fontFamily: '"Inter", sans-serif', fontSize: '12px', fontStyle: 'bold', color: canClaim ? '#ffffff' : '#888888'
+        }).setOrigin(0.5)
+
+        container.add([btnBg, btnTxt])
+
+        if (canClaim) {
+          const zone = this.add.zone(this.CX + 145, y, 90, 40).setInteractive({ useHandCursor: true })
+          zone.on('pointerover', () => drawBtn(true))
+          zone.on('pointerout', () => drawBtn(false))
+          zone.on('pointerdown', () => {
+            quest.lastCompletedDate = today
+            const currentCoins = this.registry.get('coins') || 0
+            this.registry.set('coins', currentCoins + quest.reward)
+            this._updateCoins()
+            this._flashCoins()
+            this.registry.set('dailyQuests', dailyQuests)
+            saveGameState(this)
+
+            const fb = this.add.text(this.CX + 145, y, 'CLAIMED!', {
+              fontFamily: '"Inter", sans-serif', fontSize: '14px', fontStyle: 'bold', color: '#44ff44'
+            }).setOrigin(0.5)
+            this.tweens.add({ targets: fb, y: y - 30, alpha: 0, duration: 800, onComplete: () => {
+              fb.destroy()
+              this._renderQuestsList()
+            }})
+          })
+          container.add(zone)
+        }
       }
     })
   }
@@ -480,25 +594,125 @@ export default class LobbyScene extends Phaser.Scene {
     const v4 = this.add.text(textX, startY + 65, `Current HP: 200`, valConfig).setOrigin(0, 0.5)
 
     // START RUN Button at bottom center of panel
-    const startBg = this.add.graphics()
-    const drawStart = (hovered) => {
-      startBg.clear()
-      startBg.fillStyle(hovered ? 0xcc3333 : 0xaa2222, 1)
-      startBg.fillRoundedRect(this.CX - 100, startY + panelH/2 - 65, 200, 50, 8)
-      startBg.lineStyle(2, 0xffffff, 1)
-      startBg.strokeRoundedRect(this.CX - 100, startY + panelH/2 - 65, 200, 50, 8)
+    const startBtn = this.add.image(this.CX, startY + panelH/2 - 40, 'confirm_btn')
+    const startScale = 200 / 420
+    startBtn.setScale(startScale)
+    startBtn.setInteractive({ useHandCursor: true })
+
+    startBtn.on('pointerover', () => {
+      this.tweens.add({ targets: startBtn, scaleX: startScale * 1.05, scaleY: startScale * 1.05, duration: 100 })
+    })
+    startBtn.on('pointerout', () => {
+      this.tweens.add({ targets: startBtn, scaleX: startScale, scaleY: startScale, duration: 100 })
+    })
+    startBtn.on('pointerdown', () => {
+      this._showModeSelection()
+    })
+
+    this.subMenuContainer.add([bg, titleTxt, swordImg, t1, v1, v2, v3, v4, startBtn])
+  }
+
+  _showModeSelection() {
+    // If it already exists, destroy it first just in case
+    if (this.modeSelectionContainer) {
+      this.modeSelectionContainer.destroy()
     }
-    drawStart(false)
 
-    const startTxt = this.add.text(this.CX, startY + panelH/2 - 40, 'START RUN', { fontFamily: '"Inter", sans-serif', fontSize: '20px', fontStyle: 'bold', color: '#ffffff', letterSpacing: 2 }).setOrigin(0.5)
-    const startZone = this.add.zone(this.CX, startY + panelH/2 - 40, 200, 50).setInteractive({ useHandCursor: true })
+    // Create a new container overlaid on the screen
+    const container = this.add.container(0, 0)
+    this.modeSelectionContainer = container
 
-    startZone.on('pointerover', () => { drawStart(true); this.tweens.add({ targets: startTxt, scaleX: 1.05, scaleY: 1.05, duration: 100 }) })
-    startZone.on('pointerout', () => { drawStart(false); this.tweens.add({ targets: startTxt, scaleX: 1, scaleY: 1, duration: 100 }) })
-    startZone.on('pointerdown', () => {
+    // Background: set dungeon_door to cover the whole width & height
+    const gateBg = this.add.image(this.CX, this.H / 2, 'dungeon_door')
+    gateBg.setDisplaySize(this.W, this.H)
+
+    // Dark overlay to make the text pop
+    const darken = this.add.graphics()
+    darken.fillStyle(0x000000, 0.45)
+    darken.fillRect(0, 0, this.W, this.H)
+
+    // Title text at the top
+    const titleTxt = this.add.text(this.CX, 80, 'CHOOSE YOUR PATH', {
+      fontFamily: '"Inter", sans-serif', fontSize: '26px', fontStyle: 'bold', color: '#ffcc44', letterSpacing: 4,
+      stroke: '#000000', strokeThickness: 6
+    }).setOrigin(0.5)
+
+    container.add([gateBg, darken, titleTxt])
+
+    // Standard dark grey rounded rectangle button helper
+    const makeBtn = (x, y, label, onClick) => {
+      const btnW = 320, btnH = 65
+      const btnContainer = this.add.container(x, y)
+      
+      const btnBg = this.add.graphics()
+      const drawBtn = (hovered) => {
+        btnBg.clear()
+        btnBg.fillStyle(hovered ? 0x555555 : 0x444444, 1)
+        btnBg.fillRoundedRect(-btnW / 2, -btnH / 2, btnW, btnH, 12)
+        btnBg.lineStyle(2, hovered ? 0xffffff : 0xaaaaaa, 1)
+        btnBg.strokeRoundedRect(-btnW / 2, -btnH / 2, btnW, btnH, 12)
+      }
+      drawBtn(false)
+
+      const btnTxt = this.add.text(0, 0, label, {
+        fontFamily: '"Inter", sans-serif', fontSize: '18px', fontStyle: 'bold', color: '#ffffff', letterSpacing: 1
+      }).setOrigin(0.5)
+
+      btnContainer.add([btnBg, btnTxt])
+
+      const zone = this.add.zone(0, 0, btnW, btnH).setInteractive({ useHandCursor: true })
+      btnContainer.add(zone)
+
+      zone.on('pointerover', () => {
+        drawBtn(true)
+        this.tweens.add({ targets: btnContainer, scaleX: 1.04, scaleY: 1.04, duration: 80 })
+      })
+      zone.on('pointerout', () => {
+        drawBtn(false)
+        this.tweens.add({ targets: btnContainer, scaleX: 1, scaleY: 1, duration: 80 })
+      })
+      zone.on('pointerdown', onClick)
+
+      container.add(btnContainer)
+    }
+
+    // Button 1: Enter the Dungeon -> starts CombatAnimationScene
+    makeBtn(this.CX, this.H / 2 - 50, 'ENTER THE DUNGEON', () => {
       this.scene.start('CombatAnimationScene')
     })
 
-    this.subMenuContainer.add([bg, titleTxt, swordImg, t1, v1, v2, v3, v4, startBg, startTxt, startZone])
+    // Button 2: Master 7 Mission -> starts FireMasterScene
+    makeBtn(this.CX, this.H / 2 + 50, 'MASTER 7 MISSION', () => {
+      this.scene.start('FireMasterScene')
+    })
+
+    // Back Button (◄ BACK TO LOADOUT) at bottom left
+    const backBg = this.add.graphics()
+    const drawBack = (hovered) => {
+      backBg.clear()
+      backBg.fillStyle(hovered ? 0x3a3a4a : 0x20202a, 1)
+      backBg.fillRect(10, this.H - 50, 180, 40)
+      backBg.lineStyle(2, hovered ? 0xffffff : 0x888899, 1)
+      backBg.strokeRect(10, this.H - 50, 180, 40)
+      
+      backBg.lineStyle(2, hovered ? 0x5a5a6a : 0x30303a, 1)
+      backBg.lineBetween(12, this.H - 48, 188, this.H - 48)
+      backBg.lineBetween(12, this.H - 48, 12, this.H - 12)
+    }
+    drawBack(false)
+
+    const backTxt = this.add.text(100, this.H - 30, '◄ BACK TO LOADOUT', {
+      fontFamily: '"Inter", sans-serif', fontSize: '14px', fontStyle: 'bold', color: '#ffffff'
+    }).setOrigin(0.5)
+
+    const backZone = this.add.zone(100, this.H - 30, 180, 40).setInteractive({ useHandCursor: true })
+    backZone.on('pointerover', () => { drawBack(true); backTxt.setScale(1.05) })
+    backZone.on('pointerout', () => { drawBack(false); backTxt.setScale(1) })
+    backZone.on('pointerdown', () => {
+      container.destroy()
+      this.modeSelectionContainer = null
+    })
+
+    container.add([backBg, backTxt, backZone])
   }
 }

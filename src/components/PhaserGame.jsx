@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import Phaser from 'phaser'
 import LobbyScene from '../scenes/LobbyScene.js'
 import CombatAnimationScene from '../scenes/CombatAnimationScene.js'
+import FireMasterScene from '../scenes/FireMasterScene.js'
 
 /**
  * PhaserGame — mounts a Phaser 3 game instance into a React-managed DOM node.
@@ -20,7 +21,7 @@ export default function PhaserGame() {
       height: 640,
       parent: containerRef.current,
       backgroundColor: '#0e0e18',
-      scene: [LobbyScene, CombatAnimationScene],
+      scene: [LobbyScene, CombatAnimationScene, FireMasterScene],
       pixelArt: true,
       resolution: window.devicePixelRatio || 1,
       scale: {
